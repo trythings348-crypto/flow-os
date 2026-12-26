@@ -1,24 +1,39 @@
 import { useRef, useState } from 'react'
 import Sheet from '../components/Sheet.jsx'
+import { CategoryTiles, SubTagRow } from '../components/categories.jsx'
 import { AmountInput, Button, DeleteButton, Field, FieldError, Pills } from '../components/ui.jsx'
-import { CASH_IN_SOURCES, EXPENSE_CATEGORIES } from '../lib/constants.js'
+import { CASH_IN_SOURCES, subTagsOf } from '../lib/constants.js'
 import { today } from '../lib/dates.js'
 import { toAmount } from '../lib/format.js'
 import { deleteTransaction, saveTransaction } from '../lib/store.js'
 
 /** Adds or edits an expense (direction "out") or a cash-in (direction "in"). */
-export default function TransactionSheet({ transaction, direction = transaction?.direction, onClose, onSaved, notify }) {
+export default function TransactionSheet({
+  transaction,
+  direction = transaction?.direction,
+  settings,
+  onClose,
+  onSaved,
+  notify,
+}) {
   const isExpense = direction === 'out'
   const [amount, setAmount] = useState(transaction ? String(transaction.amount) : '')
   const [category, setCategory] = useState(transaction?.category ?? (isExpense ? '' : CASH_IN_SOURCES[0]))
+  const [subTag, setSubTag] = useState(transaction?.sub_category ?? null)
   const [note, setNote] = useState(transaction?.note ?? '')
   const [date, setDate] = useState(transaction?.tx_date ?? today())
   const [tried, setTried] = useState(false)
   const amountField = useRef(null)
 
-  const defaults = isExpense ? EXPENSE_CATEGORIES : CASH_IN_SOURCES
-  // An entry made by "איזון ארנק" keeps its own category as a choice
-  const options = transaction && !defaults.includes(transaction.category) ? [...defaults, transaction.category] : defaults
+  // What the entry already has stays a choice, even if it is not on the list (an "איזון ארנק" entry, a removed tag)
+  const withCurrent = (options, current) => (current && !options.includes(current) ? [...options, current] : options)
+  const subTags = subTagsOf(settings)[category]
+
+  const chooseCategory = (next) => {
+    if (next === category) return
+    setCategory(next)
+    setSubTag(next === transaction?.category ? transaction.sub_category : null)
+  }
 
   const title = transaction
     ? isExpense ? 'עריכת הוצאה' : 'עריכת הכנסה'
@@ -28,8 +43,16 @@ export default function TransactionSheet({ transaction, direction = transaction?
     setTried(true)
     if (!toAmount(amount)) amountField.current.focus()
     if (!toAmount(amount) || !category || !date) return
-    saveTransaction({ ...transaction, direction, amount: toAmount(amount), category, note: note.trim(), tx_date: date })
-    onSaved(date)
+    const saved = saveTransaction({
+      ...transaction,
+      direction,
+      amount: toAmount(amount),
+      category,
+      sub_category: subTag,
+      note: note.trim(),
+      tx_date: date,
+    })
+    onSaved(saved)
     onClose()
     notify('נשמר')
   }
@@ -66,13 +89,30 @@ export default function TransactionSheet({ transaction, direction = transaction?
         {tried && !toAmount(amount) && <FieldError>צריך להזין סכום</FieldError>}
       </label>
 
-      <Pills
-        label={isExpense ? 'קטגוריה' : 'מקור'}
-        options={options}
-        value={category}
-        onChange={setCategory}
-        error={tried && !category && 'צריך לבחור קטגוריה'}
-      />
+      {isExpense ? (
+        <div className="flex flex-col gap-3">
+          <CategoryTiles value={category} onChange={chooseCategory} error={tried && !category && 'צריך לבחור קטגוריה'} />
+          {subTags ? (
+            <SubTagRow
+              key={category}
+              category={category}
+              options={withCurrent(subTags, category === transaction?.category ? transaction.sub_category : null)}
+              value={subTag}
+              onChange={setSubTag}
+            />
+          ) : (
+            // Holds the row's place, so the tiles don't move under the thumb
+            <p className="grid h-11 place-items-center text-sm text-muted">{category}</p>
+          )}
+        </div>
+      ) : (
+        <Pills
+          label="מקור"
+          options={withCurrent(CASH_IN_SOURCES, transaction?.category)}
+          value={category}
+          onChange={setCategory}
+        />
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="הערה" optional>

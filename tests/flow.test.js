@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from '../api/calendar.js'
+import { GET as getFeed } from '../api/feed.js'
 import { cleanAmount, formatMoney } from '../src/lib/format.js'
+import { CATEGORIES, fromV1, subTagsOf } from '../src/lib/constants.js'
 import { buildIcs, encodeShift } from '../src/lib/ics.js'
 import { crossesClockChange, endDate, shiftMinutes, shiftPay } from '../src/lib/shift.js'
-import { monthCash, monthWork, summaryText, walletBalance } from '../src/lib/summary.js'
+import { monthCash, monthWork, summaryText, walletBalance, workNet } from '../src/lib/summary.js'
 
 const shift = (changes) => ({
   id: 'a1b2c3',
@@ -22,8 +25,8 @@ const shift = (changes) => ({
   ...changes,
 })
 
-const tx = (direction, amount, tx_date, category = 'אוכל') => ({
-  id: `${direction}${amount}${tx_date}`, direction, amount, tx_date, category, note: '', shift_id: null, created_at: '',
+const tx = (direction, amount, tx_date, category = 'אישי', sub_category = null) => ({
+  id: `${direction}${amount}${tx_date}`, direction, amount, tx_date, category, sub_category, note: '', shift_id: null, created_at: '',
 })
 
 const unfold = (ics) => ics.replace(/\r\n /g, '')
@@ -114,11 +117,55 @@ describe('ics', () => {
   })
 })
 
+describe('synced calendar', () => {
+  const row = (changes) => ({ ...shift(changes), start_time: '18:00:00', end_time: '02:00:00', hourly_rate: '60.00' })
+  const reply = (body, status = 200) => new Response(JSON.stringify(body), { status })
+
+  beforeEach(() => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://db.test')
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'key')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('lists every shift, past the page size of Supabase', async () => {
+    const rows = Array.from({ length: 1001 }, (_, i) => row({ id: `s${i}` }))
+    vi.stubGlobal('fetch', async (url) => {
+      const { searchParams } = new URL(url)
+      const offset = Number(searchParams.get('offset'))
+      return reply(rows.slice(offset, offset + Number(searchParams.get('limit'))))
+    })
+    const response = await getFeed()
+    const ics = await response.text()
+    expect(response.headers.get('content-type')).toBe('text/calendar; charset=utf-8')
+    expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(1001)
+    expect(ics.match(/BEGIN:VCALENDAR/g)).toHaveLength(1)
+    expect(ics).toContain('DTEND;TZID=Asia/Jerusalem:20261225T020000\r\n')
+  })
+
+  it('marks an edited shift as newer under the same UID', async () => {
+    const created_at = '2026-12-20T10:00:00Z'
+    vi.stubGlobal('fetch', async () => reply([row({ created_at, updated_at: '2026-12-20T10:01:00+00:00' })]))
+    const ics = await (await getFeed()).text()
+    expect(ics).toContain('UID:a1b2c3@flow-os\r\n')
+    expect(ics).toContain('LAST-MODIFIED:20261220T100100Z\r\nSEQUENCE:60\r\n')
+  })
+
+  it('answers with an error, never an empty calendar, when shifts cannot be read', async () => {
+    vi.stubGlobal('fetch', async () => reply({}, 500))
+    expect((await getFeed()).status).toBe(503)
+    vi.stubEnv('VITE_SUPABASE_URL', '')
+    expect((await getFeed()).status).toBe(503)
+  })
+})
+
 describe('totals', () => {
   const list = [
     tx('in', 500, '2026-11-30'),
     tx('out', 0.1, '2026-12-01'),
-    tx('out', 0.2, '2026-12-02', 'דלק'),
+    tx('out', 0.2, '2026-12-02', 'רכב', 'דלק'),
     tx('in', 300, '2026-12-31'),
   ]
 
@@ -130,7 +177,9 @@ describe('totals', () => {
   it('splits a month by category', () => {
     const cash = monthCash(list, '2026-12')
     expect(cash).toMatchObject({ cashIn: 300, cashOut: 0.3, net: 299.7 })
-    expect(cash.categories.map((c) => c.name)).toEqual(['דלק', 'אוכל'])
+    expect(cash.categories.map((c) => [c.name, c.amount])).toEqual([['רכב', 0.2], ['פנאי', 0], ['אישי', 0.1], ['עבודה', 0]])
+    expect(cash.categories[0].subs).toMatchObject([{ name: 'דלק', amount: 0.2 }])
+    expect(cash.categories[2].subs).toMatchObject([{ name: 'ללא תגית', amount: 0.1 }])
   })
 
   it('writes the summary, also for an empty month', () => {
@@ -141,5 +190,45 @@ describe('totals', () => {
     expect(text).toContain('אירוע בר')
     expect(text).not.toMatch(/undefined|NaN/)
     expect(summaryText('2026-01', monthWork([], '2026-01'), monthCash([], '2026-01'))).not.toMatch(/undefined|NaN/)
+  })
+  it('keeps wallet gaps outside the 4 categories, and in the total', () => {
+    const cash = monthCash([tx('out', 75, '2026-12-01', 'רכב'), tx('out', 25, '2026-12-02', 'פער / לא מתועד')], '2026-12')
+    expect(cash.categories.at(-1)).toMatchObject({ name: 'פער / לא מתועד', amount: 25, share: 0.25, subs: [] })
+    expect(cash.categories.reduce((total, c) => total + c.amount, 0)).toBe(cash.cashOut)
+  })
+
+  it('takes work expenses off work income', () => {
+    const work = monthWork([shift({ cash_bonus: 80 })], '2026-12')
+    const cash = monthCash([tx('out', 60.5, '2026-12-01', 'עבודה', 'ציוד / חומרים'), tx('out', 9, '2026-12-01')], '2026-12')
+    expect(workNet(work, cash)).toEqual({ expenses: 60.5, net: 499.5 })
+    expect(workNet(monthWork([], '2026-12'), cash).net).toBe(-60.5)
+    const text = summaryText('2026-12', work, cash).replace(/[\u2066\u2069]/g, '')
+    expect(text).toContain('הכנסות עבודה: ₪560\nהוצאות עבודה: ₪60.50\n*נטו עבודה:* ₪499.50')
+    expect(text).toContain('*עבודה:* ₪60.50 (87%)\n• 1.12 ציוד / חומרים: ₪60.50')
+  })
+})
+
+describe('categories', () => {
+  // The app and the SQL migration must send every v1.0 category to the same place
+  it('maps v1.0 categories exactly as the migration does', () => {
+    const sql = readFileSync(new URL('../supabase/migrations/v1.1.sql', import.meta.url), 'utf8')
+    const rows = [...sql.matchAll(/^\s+\('([^']+)',\s+'([^']+)',\s+'([^']+)'\)/gm)].map((m) => m.slice(1))
+    expect(rows.map(([old]) => old)).toEqual(['דלק', 'חניה / רכב', 'בילויים', 'אוכל', 'קניות', 'שונות'])
+    for (const [old, main, sub] of rows) {
+      expect(fromV1(tx('out', 5, '2026-12-01', old))).toMatchObject({ amount: 5, category: main, sub_category: sub })
+      expect(CATEGORIES.find((c) => c.name === main).subTags).toContain(sub)
+    }
+  })
+
+  it('leaves everything else alone', () => {
+    for (const entry of [tx('in', 5, '2026-12-01', 'שונות'), tx('out', 5, '2026-12-01', 'פער / לא מתועד'), tx('out', 5, '2026-12-01')]) {
+      expect(fromV1(entry)).toBe(entry)
+    }
+  })
+
+  it('uses saved sub-tags, and the defaults where none were saved', () => {
+    const tags = subTagsOf([{ id: 'sub_tags', value: { 'רכב': ['דלק'] } }])
+    expect(tags['רכב']).toEqual(['דלק'])
+    expect(tags['פנאי']).toContain('קפה')
   })
 })

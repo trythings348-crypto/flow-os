@@ -48,27 +48,52 @@ function fold(line) {
   return [...lines, current].join('\r\n')
 }
 
-export function buildIcs(shift, now = new Date()) {
+/** Lets a calendar app tell an edited event from the copy it already has. */
+function revision({ created_at, updated_at }) {
+  if (!created_at || !updated_at) return []
+  const seconds = Math.floor((new Date(updated_at) - new Date(created_at)) / 1000)
+  return [`LAST-MODIFIED:${utcStamp(new Date(updated_at))}`, `SEQUENCE:${Math.max(0, seconds)}`]
+}
+
+const eventLines = (shift, now) => [
+  'BEGIN:VEVENT',
+  `UID:${shift.id}@flow-os`,
+  `DTSTAMP:${utcStamp(now)}`,
+  ...revision(shift),
+  `DTSTART;TZID=Asia/Jerusalem:${localStamp(shift.shift_date, shift.start_time)}`,
+  `DTEND;TZID=Asia/Jerusalem:${localStamp(endDate(shift), shift.end_time)}`,
+  `SUMMARY:${escapeText(shift.title)}`,
+  ...(shift.location ? [`LOCATION:${escapeText(shift.location)}`] : []),
+  `DESCRIPTION:${escapeText(describeShift(shift))}`,
+  'END:VEVENT',
+]
+
+function calendar(shifts, now, properties = []) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Flow OS//Flow OS 1.0//HE',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
+    ...properties,
     ...TIMEZONE,
-    'BEGIN:VEVENT',
-    `UID:${shift.id}@flow-os`,
-    `DTSTAMP:${utcStamp(now)}`,
-    `DTSTART;TZID=Asia/Jerusalem:${localStamp(shift.shift_date, shift.start_time)}`,
-    `DTEND;TZID=Asia/Jerusalem:${localStamp(endDate(shift), shift.end_time)}`,
-    `SUMMARY:${escapeText(shift.title)}`,
-    ...(shift.location ? [`LOCATION:${escapeText(shift.location)}`] : []),
-    `DESCRIPTION:${escapeText(describeShift(shift))}`,
-    'END:VEVENT',
+    ...shifts.flatMap((shift) => eventLines(shift, now)),
     'END:VCALENDAR',
   ]
   return `${lines.map(fold).join('\r\n')}\r\n`
 }
+
+/** One shift, to add once. */
+export const buildIcs = (shift, now = new Date()) => calendar([shift], now)
+
+/** Every shift, for a calendar subscription that Apple Calendar keeps up to date. */
+export const buildFeed = (shifts, now = new Date()) =>
+  calendar(shifts, now, [
+    'X-WR-CALNAME:משמרות',
+    'X-WR-TIMEZONE:Asia/Jerusalem',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
+    'X-PUBLISHED-TTL:PT1H',
+  ])
 
 /** Packs a shift into a URL-safe string for /api/calendar. */
 export function encodeShift(shift) {

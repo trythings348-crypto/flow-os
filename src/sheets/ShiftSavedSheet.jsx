@@ -1,23 +1,25 @@
 import { CalendarPlus } from 'lucide-react'
 import Sheet from '../components/Sheet.jsx'
 import { Button, Money } from '../components/ui.jsx'
+import { hasSubscribed } from '../lib/calendar.js'
 import { dayAndMonth, dayName } from '../lib/dates.js'
 import { hoursLabel } from '../lib/format.js'
 import { shiftPay, timeRange } from '../lib/shift.js'
 
 export default function ShiftSavedSheet({ shift, onClose, onExport }) {
   const { hours, total } = shiftPay(shift)
+  const synced = hasSubscribed()
   return (
     <Sheet
       title="המשמרת נשמרה"
       onClose={onClose}
       footer={
         <>
-          <Button className="flex-1" onClick={onExport}>
+          <Button variant={synced ? 'secondary' : 'primary'} className="flex-1" onClick={onExport}>
             <CalendarPlus size={20} aria-hidden />
             הוסף ליומן אפל
           </Button>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant={synced ? 'primary' : 'secondary'} onClick={onClose}>
             סיום
           </Button>
         </>
@@ -35,6 +37,7 @@ export default function ShiftSavedSheet({ shift, onClose, onExport }) {
         </div>
         <Money value={total} className="text-2xl font-semibold" />
       </div>
+      {synced && <p className="text-sm text-muted">היומן המסונכרן יתעדכן לבד. הוספה ידנית תיצור אירוע כפול.</p>}
     </Sheet>
   )
 }

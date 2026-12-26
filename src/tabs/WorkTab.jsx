@@ -1,9 +1,9 @@
-import { CalendarPlus, Pencil, Trash2 } from 'lucide-react'
+import { CalendarPlus, CalendarSync, Pencil, Trash2 } from 'lucide-react'
 import { Empty, FloatingAction, Money } from '../components/ui.jsx'
 import { dayAndMonth, dayName } from '../lib/dates.js'
 import { formatHours, hoursLabel } from '../lib/format.js'
 import { shiftPay, timeRange } from '../lib/shift.js'
-import { deleteShift } from '../lib/store.js'
+import { deleteShift, hasCloud } from '../lib/store.js'
 import { monthWork } from '../lib/summary.js'
 
 function Stat({ label, children }) {
@@ -69,10 +69,21 @@ export default function WorkTab({ month, shifts, open, notify, exportShift }) {
         </Stat>
       </dl>
 
+      {hasCloud && (
+        <button
+          type="button"
+          className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15px] text-muted active:bg-raised"
+          onClick={() => open('calendar')}
+        >
+          <CalendarSync size={18} aria-hidden />
+          סנכרון אוטומטי ליומן אפל
+        </button>
+      )}
+
       {list.length === 0 ? (
         <Empty>אין משמרות החודש</Empty>
       ) : (
-        <ul className="mt-5 flex flex-col gap-3">
+        <ul className={`${hasCloud ? 'mt-2' : 'mt-5'} flex flex-col gap-3`}>
           {list.toReversed().map((shift) => (
             <ShiftCard
               key={shift.id}
