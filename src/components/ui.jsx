@@ -13,14 +13,16 @@ export function Money({ value, tone = 'plain', plus = false, className = '' }) {
   )
 }
 
+/** With an href it is a real link, which iOS follows even where it blocks scripts from opening pages. */
 export function Button({ variant = 'primary', className = '', ...props }) {
   const look = {
     primary: 'bg-text text-bg active:bg-text/85',
     secondary: 'border border-line bg-raised text-text active:bg-line',
   }[variant]
+  const Tag = props.href ? 'a' : 'button'
   return (
-    <button
-      type="button"
+    <Tag
+      type={props.href ? undefined : 'button'}
       className={`flex h-13 items-center justify-center gap-2 rounded-2xl px-4 text-[17px] font-semibold ${look} ${className}`}
       {...props}
     />
@@ -83,7 +85,7 @@ export function AmountInput({ value, onChange, large = false, className = '', ..
 }
 
 /** One-tap choice, shown as pills. */
-export function Pills({ label, options, value, onChange, error }) {
+export function Pills({ label, options, value, onChange }) {
   const id = useId()
   return (
     <div role="radiogroup" aria-labelledby={id}>
@@ -109,7 +111,6 @@ export function Pills({ label, options, value, onChange, error }) {
           </button>
         ))}
       </div>
-      {error && <FieldError>{error}</FieldError>}
     </div>
   )
 }
@@ -147,24 +148,6 @@ export function Toggle({ label, checked, onChange }) {
         <span className={`size-6 rounded-full bg-text transition-transform ${checked ? '-translate-x-5' : ''}`} />
       </span>
     </button>
-  )
-}
-
-export function CategoryBars({ categories, renderValue }) {
-  return (
-    <ul className="flex flex-col gap-4">
-      {categories.map((category) => (
-        <li key={category.name}>
-          <div className="mb-2 flex items-baseline justify-between gap-3 text-[15px]">
-            <span>{category.name}</span>
-            {renderValue(category)}
-          </div>
-          <div className="h-1 overflow-hidden rounded-full bg-line">
-            <div className="h-full min-w-1 rounded-full bg-expense" style={{ width: `${category.share * 100}%` }} />
-          </div>
-        </li>
-      ))}
-    </ul>
   )
 }
 
