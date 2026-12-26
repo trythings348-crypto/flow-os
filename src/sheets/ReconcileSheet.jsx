@@ -22,13 +22,13 @@ export default function ReconcileSheet({ transactions, onClose, onSaved, notify 
       notify('הארנק כבר מאוזן')
       return
     }
-    saveTransaction({
+    const saved = saveTransaction({
       direction: gap > 0 ? 'in' : 'out',
       amount: Math.abs(gap),
       category: GAP_CATEGORY,
       tx_date: today(),
     })
-    onSaved(today())
+    onSaved(saved)
     notify('הארנק אוזן')
   }
 
