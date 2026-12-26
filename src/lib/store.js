@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { createClient } from '@supabase/supabase-js'
-import { BONUS_CATEGORY } from './constants.js'
+import { BONUS_CATEGORY, SUB_TAGS_SETTING, fromV1 } from './constants.js'
+import { shiftFromRow } from './shift.js'
 
 /*
  * Local first: every change lands in localStorage at once, then goes to Supabase through an outbox.
@@ -10,7 +11,7 @@ import { BONUS_CATEGORY } from './constants.js'
 const KEY = 'flow-os:v1'
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY
-const TABLES = { shifts: 'work_shifts', transactions: 'cash_transactions' }
+const TABLES = { shifts: 'work_shifts', transactions: 'cash_transactions', settings: 'app_settings' }
 const PAGE = 1000 // Supabase returns at most this many rows at a time
 
 const supabase =
@@ -18,11 +19,22 @@ const supabase =
     ? createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
     : null
 
-const EMPTY = { shifts: [], transactions: [], outbox: [], linkedTo: null }
+/** Whether shifts reach Supabase, which the synced calendar reads from. */
+export const hasCloud = Boolean(supabase)
+
+const EMPTY = { shifts: [], transactions: [], settings: [], outbox: [], linkedTo: null }
 
 function load() {
   try {
-    return { ...EMPTY, ...JSON.parse(localStorage.getItem(KEY)) }
+    const stored = { ...EMPTY, ...JSON.parse(localStorage.getItem(KEY)) }
+    return {
+      ...stored,
+      transactions: stored.transactions.map(fromV1),
+      // Expenses that v1.0 saved offline and has not uploaded yet
+      outbox: stored.outbox.map((item) =>
+        item.list === 'transactions' && item.row ? { ...item, row: fromV1(item.row) } : item,
+      ),
+    }
   } catch {
     return EMPTY
   }
@@ -95,7 +107,7 @@ const stamp = (row) => {
 }
 
 export function saveTransaction(transaction) {
-  const row = stamp({ shift_id: null, note: '', ...transaction })
+  const row = stamp({ shift_id: null, note: '', sub_category: null, ...transaction })
   apply([put('transactions', row)])
   return row
 }
@@ -144,6 +156,18 @@ export function deleteShift(id) {
   return () => apply([put('shifts', row), ...linked.map((item) => put('transactions', item))])
 }
 
+/** Saves the sub-tags of every category. A renamed tag is renamed on past expenses too. */
+export function saveSubTags(value, renames) {
+  const current = data.settings.find((item) => item.id === SUB_TAGS_SETTING)
+  const changes = [put('settings', stamp({ ...current, id: SUB_TAGS_SETTING, value }))]
+  for (const tx of data.transactions) {
+    const rename =
+      tx.direction === 'out' && renames.find((item) => item.category === tx.category && item.from === tx.sub_category)
+    if (rename) changes.push(put('transactions', stamp({ ...tx, sub_category: rename.to })))
+  }
+  apply(changes)
+}
+
 // ---- Sync ----
 
 const timeout = () => AbortSignal.timeout(15_000)
@@ -172,15 +196,9 @@ async function downloadAll(list) {
 }
 
 const fromCloud = {
-  shifts: (row) => ({
-    ...row,
-    start_time: row.start_time.slice(0, 5),
-    end_time: row.end_time.slice(0, 5),
-    hourly_rate: Number(row.hourly_rate),
-    global_pay: Number(row.global_pay),
-    cash_bonus: Number(row.cash_bonus),
-  }),
-  transactions: (row) => ({ ...row, amount: Number(row.amount) }),
+  shifts: shiftFromRow,
+  // A device still running v1.0 can upload old category names
+  transactions: (row) => fromV1({ ...row, amount: Number(row.amount) }),
 }
 
 async function syncOnce() {
@@ -188,6 +206,7 @@ async function syncOnce() {
     const everything = [
       ...data.shifts.map((row) => put('shifts', row)),
       ...data.transactions.map((row) => put('transactions', row)),
+      ...data.settings.map((row) => put('settings', row)),
     ]
     save({ ...data, linkedTo: SUPABASE_URL, outbox: everything.map((change) => ({ ...change, key: uuid() })) })
   }
@@ -199,12 +218,21 @@ async function syncOnce() {
   }
 
   const before = revision
-  const [shifts, transactions] = await Promise.all([downloadAll('shifts'), downloadAll('transactions')])
+  const [shifts, transactions, settings] = await Promise.all([
+    downloadAll('shifts'),
+    downloadAll('transactions'),
+    downloadAll('settings'),
+  ])
   if (revision !== before) {
     syncAgain = true
     return
   }
-  save({ ...data, shifts: shifts.map(fromCloud.shifts), transactions: transactions.map(fromCloud.transactions) })
+  save({
+    ...data,
+    shifts: shifts.map(fromCloud.shifts),
+    transactions: transactions.map(fromCloud.transactions),
+    settings,
+  })
 }
 
 let syncing = false

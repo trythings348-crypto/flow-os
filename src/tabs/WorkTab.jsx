@@ -1,9 +1,10 @@
-import { CalendarPlus, Pencil, Trash2 } from 'lucide-react'
+import { CalendarPlus, CalendarSync, Pencil, Trash2 } from 'lucide-react'
 import { Empty, FloatingAction, Money } from '../components/ui.jsx'
+import { icsLink } from '../lib/calendar.js'
 import { dayAndMonth, dayName } from '../lib/dates.js'
 import { formatHours, hoursLabel } from '../lib/format.js'
 import { shiftPay, timeRange } from '../lib/shift.js'
-import { deleteShift } from '../lib/store.js'
+import { deleteShift, hasCloud } from '../lib/store.js'
 import { monthWork } from '../lib/summary.js'
 
 function Stat({ label, children }) {
@@ -17,7 +18,7 @@ function Stat({ label, children }) {
 
 const iconButton = 'grid size-11 place-items-center rounded-full text-muted active:bg-raised'
 
-function ShiftCard({ shift, onExport, onEdit, onDelete }) {
+function ShiftCard({ shift, onEdit, onDelete }) {
   const { hours, total } = shiftPay(shift)
   return (
     <li className="card ps-4 pe-2 pt-4 pb-1.5">
@@ -36,9 +37,9 @@ function ShiftCard({ shift, onExport, onEdit, onDelete }) {
           <bdi dir="ltr">{timeRange(shift)}</bdi> • {hoursLabel(hours)}
         </p>
         <div className="flex shrink-0">
-          <button type="button" className={iconButton} aria-label="הוסף ליומן אפל" onClick={onExport}>
+          <a {...icsLink(shift)} className={iconButton} aria-label="הוסף ליומן אפל">
             <CalendarPlus size={20} className="text-text" />
-          </button>
+          </a>
           <button type="button" className={iconButton} aria-label="עריכה" onClick={onEdit}>
             <Pencil size={18} />
           </button>
@@ -51,7 +52,7 @@ function ShiftCard({ shift, onExport, onEdit, onDelete }) {
   )
 }
 
-export default function WorkTab({ month, shifts, open, notify, exportShift }) {
+export default function WorkTab({ month, shifts, open, notify }) {
   const { list, hours, total } = monthWork(shifts, month)
 
   const remove = (shift) => {
@@ -69,15 +70,25 @@ export default function WorkTab({ month, shifts, open, notify, exportShift }) {
         </Stat>
       </dl>
 
+      {hasCloud && (
+        <button
+          type="button"
+          className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-[15px] text-muted active:bg-raised"
+          onClick={() => open('calendar')}
+        >
+          <CalendarSync size={18} aria-hidden />
+          סנכרון אוטומטי ליומן אפל
+        </button>
+      )}
+
       {list.length === 0 ? (
         <Empty>אין משמרות החודש</Empty>
       ) : (
-        <ul className="mt-5 flex flex-col gap-3">
+        <ul className={`${hasCloud ? 'mt-2' : 'mt-5'} flex flex-col gap-3`}>
           {list.toReversed().map((shift) => (
             <ShiftCard
               key={shift.id}
               shift={shift}
-              onExport={() => exportShift(shift)}
               onEdit={() => open('shift', { shift })}
               onDelete={() => remove(shift)}
             />

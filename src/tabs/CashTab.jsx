@@ -1,5 +1,6 @@
 import { Link2, Plus, Scale } from 'lucide-react'
-import { Button, CategoryBars, Empty, FloatingAction, Money } from '../components/ui.jsx'
+import { CategoryBadge, CategoryBreakdown, CategoryFilter } from '../components/categories.jsx'
+import { Button, Empty, FloatingAction, Money } from '../components/ui.jsx'
 import { dayAndMonth, dayName, today } from '../lib/dates.js'
 import { monthCash, walletBalance } from '../lib/summary.js'
 
@@ -16,9 +17,11 @@ function dayTitle(date) {
   return `${dayName(date)}, ${dayAndMonth(date)}${date > today() ? ' (עתידי)' : ''}`
 }
 
-export default function CashTab({ month, shifts, transactions, open }) {
+export default function CashTab({ month, shifts, transactions, open, filter, onFilter }) {
   const balance = walletBalance(transactions)
   const { list, cashOut, categories } = monthCash(transactions, month)
+  const shown = filter ? list.filter((tx) => tx.direction === 'out' && tx.category === filter) : list
+  const subtotal = categories.find((item) => item.name === filter)?.amount
 
   // A tip that came from a shift is edited on the shift, so the two always agree.
   const edit = (tx) => {
@@ -47,17 +50,27 @@ export default function CashTab({ month, shifts, transactions, open }) {
         </div>
       </section>
 
-      {categories.length > 0 && (
-        <section className="mt-8 px-1" aria-label="הוצאות לפי קטגוריה">
-          <CategoryBars categories={categories} renderValue={({ amount }) => <Money value={amount} tone="muted" />} />
+      {cashOut > 0 && (
+        <section className="mt-6 px-1" aria-label="הוצאות לפי קטגוריה">
+          <CategoryBreakdown categories={categories} />
         </section>
       )}
 
       {list.length === 0 ? (
         <Empty>אין תנועות החודש</Empty>
       ) : (
-        <div className="mt-8 flex flex-col gap-6">
-          {groupByDate(list).map(([date, items]) => (
+        <div className="mt-6 flex flex-col gap-6">
+          <div>
+            <CategoryFilter value={filter} onChange={onFilter} />
+            {filter && (
+              <p className="mt-4 flex items-baseline justify-between px-1 text-[15px] text-muted">
+                סה״כ {filter} החודש
+                <Money value={subtotal} className="text-xl font-semibold text-text" />
+              </p>
+            )}
+          </div>
+          {shown.length === 0 && <Empty>אין הוצאות {filter} החודש</Empty>}
+          {groupByDate(shown).map(([date, items]) => (
             <section key={date}>
               <h2 className="mb-2 px-1 text-sm text-muted">{dayTitle(date)}</h2>
               <ul className="card divide-y divide-line overflow-hidden">
@@ -65,15 +78,16 @@ export default function CashTab({ month, shifts, transactions, open }) {
                   <li key={tx.id}>
                     <button
                       type="button"
-                      className="flex min-h-15 w-full items-center justify-between gap-4 px-4 py-2.5 text-start active:bg-raised"
+                      className="flex min-h-15 w-full items-center gap-3 px-4 py-2.5 text-start active:bg-raised"
                       onClick={() => edit(tx)}
                     >
-                      <span className="min-w-0">
-                        <span className="block text-[17px]">{tx.category}</span>
-                        {tx.note && (
+                      <CategoryBadge name={tx.category} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[17px]">{tx.sub_category ?? tx.category}</span>
+                        {(tx.sub_category || tx.note) && (
                           <span className="flex items-center gap-1.5 text-sm text-muted">
                             {tx.shift_id && <Link2 size={14} className="shrink-0" aria-label="ממשמרת" />}
-                            <span className="truncate">{tx.note}</span>
+                            <span className="truncate">{[tx.sub_category && tx.category, tx.note].filter(Boolean).join(' · ')}</span>
                           </span>
                         )}
                       </span>

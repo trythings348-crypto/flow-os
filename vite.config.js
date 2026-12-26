@@ -1,7 +1,10 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { GET as calendar } from './api/calendar.js'
+import { GET as feed } from './api/feed.js'
+import { GET as ics } from './api/ics.js'
+
+const api = { '/api/ics': ics, '/api/feed': feed }
 
 // Gives `npm run dev` and `npm run preview` the same routes that vercel.json sets up in production.
 async function localRoutes(req, res, next) {
@@ -10,8 +13,8 @@ async function localRoutes(req, res, next) {
     res.writeHead(302, { Location: '/app/' }).end()
     return
   }
-  if (url.pathname === '/api/calendar') {
-    const response = await calendar(new Request(url))
+  if (api[url.pathname]) {
+    const response = await api[url.pathname](new Request(url))
     res.writeHead(response.status, Object.fromEntries(response.headers))
     res.end(await response.text())
     return
@@ -25,6 +28,8 @@ const vercelRoutes = {
   configurePreviewServer: (server) => void server.middlewares.use(localRoutes),
 }
 
-export default defineConfig({
-  plugins: [vercelRoutes, react(), tailwindcss()],
+export default defineConfig(({ mode }) => {
+  // On Vercel the functions get these from the project settings. Locally they come from .env.local.
+  Object.assign(process.env, loadEnv(mode, process.cwd()))
+  return { plugins: [vercelRoutes, react(), tailwindcss()] }
 })
