@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest'
+import { GET } from '../api/calendar.js'
+import { cleanAmount, formatMoney } from '../src/lib/format.js'
+import { buildIcs, encodeShift } from '../src/lib/ics.js'
+import { crossesClockChange, endDate, shiftMinutes, shiftPay } from '../src/lib/shift.js'
+import { monthCash, monthWork, summaryText, walletBalance } from '../src/lib/summary.js'
+
+const shift = (changes) => ({
+  id: 'a1b2c3',
+  title: 'אירוע בר',
+  location: '',
+  shift_date: '2026-12-24',
+  start_time: '18:00',
+  end_time: '02:00',
+  pay_type: 'hourly',
+  hourly_rate: 60,
+  global_pay: 0,
+  cash_bonus: 0,
+  bonus_to_wallet: false,
+  notes: '',
+  created_at: '2026-12-24T10:00:00Z',
+  ...changes,
+})
+
+const tx = (direction, amount, tx_date, category = 'אוכל') => ({
+  id: `${direction}${amount}${tx_date}`, direction, amount, tx_date, category, note: '', shift_id: null, created_at: '',
+})
+
+const unfold = (ics) => ics.replace(/\r\n /g, '')
+
+describe('shift hours', () => {
+  it.each([
+    ['18:00', '02:00', 8],
+    ['09:00', '17:30', 8.5],
+    ['23:30', '00:15', 0.75],
+    ['12:00', '00:00', 12],
+    ['00:00', '06:00', 6],
+    ['18:00', '18:00', 0],
+  ])('%s to %s is %d hours', (start_time, end_time, hours) => {
+    expect(shiftMinutes(shift({ start_time, end_time })) / 60).toBe(hours)
+  })
+
+  it('ends on the next day across a month and a year', () => {
+    expect(endDate(shift({ shift_date: '2026-12-31' }))).toBe('2027-01-01')
+    expect(endDate(shift({ start_time: '10:00', end_time: '12:00' }))).toBe('2026-12-24')
+  })
+
+  it('counts real hours on the nights the clock moves', () => {
+    const autumn = shift({ shift_date: '2026-10-24', start_time: '20:00', end_time: '04:00' })
+    const spring = shift({ shift_date: '2026-03-26', start_time: '20:00', end_time: '04:00' })
+    expect(shiftMinutes(autumn)).toBe(9 * 60)
+    expect(shiftMinutes(spring)).toBe(7 * 60)
+    expect(crossesClockChange(autumn)).toBe(true)
+    expect(crossesClockChange(shift())).toBe(false)
+  })
+})
+
+describe('pay', () => {
+  it('multiplies hourly pay by hours and adds the bonus', () => {
+    expect(shiftPay(shift({ cash_bonus: 150 }))).toMatchObject({ base: 480, bonus: 150, total: 630 })
+  })
+
+  it('ignores the hourly rate for global pay', () => {
+    expect(shiftPay(shift({ pay_type: 'global', global_pay: 900 })).total).toBe(900)
+  })
+
+  it('rounds to the agora', () => {
+    expect(shiftPay(shift({ start_time: '10:00', end_time: '10:20', hourly_rate: 50 })).base).toBe(16.67)
+  })
+})
+
+describe('amounts', () => {
+  it('cleans typed text', () => {
+    expect(cleanAmount('12,5')).toBe('12.5')
+    expect(cleanAmount('1.239')).toBe('1.23')
+    expect(cleanAmount('.5')).toBe('0.5')
+    expect(cleanAmount('007a')).toBe('7')
+  })
+
+  it('formats shekels', () => {
+    expect(formatMoney(1250)).toBe('₪1,250')
+    expect(formatMoney(-12.5)).toBe('−₪12.50')
+  })
+})
+
+describe('ics', () => {
+  const full = shift({ location: 'רח׳ הרצל 5, תל אביב; קומה 2', notes: 'שורה 1\nשורה 2', cash_bonus: 100 })
+
+  it('writes Israel local time and the right end date', () => {
+    const ics = unfold(buildIcs(full))
+    expect(ics).toContain('DTSTART;TZID=Asia/Jerusalem:20261224T180000\r\n')
+    expect(ics).toContain('DTEND;TZID=Asia/Jerusalem:20261225T020000\r\n')
+    expect(ics).toContain('SUMMARY:אירוע בר\r\n')
+    expect(ics).toContain('LOCATION:רח׳ הרצל 5\\, תל אביב\\; קומה 2\r\n')
+    expect(ics).toContain('שורה 1\\nשורה 2')
+  })
+
+  it('keeps every line within 75 bytes and ends lines with CRLF', () => {
+    const ics = buildIcs(full)
+    expect(ics.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/)
+    for (const line of ics.split('\r\n')) expect(Buffer.byteLength(line)).toBeLessThanOrEqual(75)
+  })
+
+  it('serves the same file from /api/calendar', async () => {
+    const response = GET(new Request(`https://x.test/api/calendar?d=${encodeShift(full)}`))
+    expect(response.headers.get('content-type')).toBe('text/calendar; charset=utf-8')
+    const withoutStamp = (text) => text.replace(/DTSTAMP:.*/, '')
+    expect(withoutStamp(await response.text())).toBe(withoutStamp(buildIcs(full)))
+  })
+
+  it('rejects a broken address', () => {
+    expect(GET(new Request('https://x.test/api/calendar')).status).toBe(400)
+    expect(GET(new Request('https://x.test/api/calendar?d=abc')).status).toBe(400)
+  })
+})
+
+describe('totals', () => {
+  const list = [
+    tx('in', 500, '2026-11-30'),
+    tx('out', 0.1, '2026-12-01'),
+    tx('out', 0.2, '2026-12-02', 'דלק'),
+    tx('in', 300, '2026-12-31'),
+  ]
+
+  it('carries the balance across months and leaves out future entries', () => {
+    expect(walletBalance(list, '2026-12-25')).toBe(499.7)
+    expect(walletBalance(list, '2026-12-31')).toBe(799.7)
+  })
+
+  it('splits a month by category', () => {
+    const cash = monthCash(list, '2026-12')
+    expect(cash).toMatchObject({ cashIn: 300, cashOut: 0.3, net: 299.7 })
+    expect(cash.categories.map((c) => c.name)).toEqual(['דלק', 'אוכל'])
+  })
+
+  it('writes the summary, also for an empty month', () => {
+    const work = monthWork([shift({ cash_bonus: 80 })], '2026-12')
+    expect(work).toMatchObject({ hours: 8, base: 480, bonus: 80, total: 560, average: 70 })
+    const text = summaryText('2026-12', work, monthCash(list, '2026-12'))
+    expect(text).toContain('*סיכום דצמבר 2026*')
+    expect(text).toContain('אירוע בר')
+    expect(text).not.toMatch(/undefined|NaN/)
+    expect(summaryText('2026-01', monthWork([], '2026-01'), monthCash([], '2026-01'))).not.toMatch(/undefined|NaN/)
+  })
+})

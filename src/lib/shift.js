@@ -1,0 +1,67 @@
+import { addDays } from './dates.js'
+import { formatHours, formatMoney, hoursLabel, ltr, round2 } from './format.js'
+
+const israelClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Jerusalem',
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+})
+
+function israelOffset(utc) {
+  const part = Object.fromEntries(israelClock.formatToParts(utc).map((p) => [p.type, Number(p.value)]))
+  return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute) - utc
+}
+
+function israelToUtc(date, time) {
+  const wall = Date.parse(`${date}T${time}:00Z`)
+  const guess = wall - israelOffset(wall)
+  return wall - israelOffset(guess)
+}
+
+/** The date the shift ends on: the next day when the end time is not after the start time. */
+export const endDate = ({ shift_date, start_time, end_time }) =>
+  end_time > start_time ? shift_date : addDays(shift_date, 1)
+
+/** Minutes actually worked, so the two nights a year when the clock moves also come out right. */
+export function shiftMinutes(shift) {
+  const { shift_date, start_time, end_time } = shift
+  if (!shift_date || !start_time || !end_time || start_time === end_time) return 0
+  const start = israelToUtc(shift_date, start_time)
+  const end = israelToUtc(endDate(shift), end_time)
+  return Math.max(0, Math.round((end - start) / 60000))
+}
+
+/** True when daylight saving time starts or ends during the shift. */
+export function crossesClockChange(shift) {
+  const minutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+  if (!shiftMinutes(shift)) return false
+  const onTheClock = (minutes(shift.end_time) - minutes(shift.start_time) + 1440) % 1440
+  return onTheClock !== shiftMinutes(shift)
+}
+
+export function shiftPay(shift) {
+  const minutes = shiftMinutes(shift)
+  const base = shift.pay_type === 'global' ? shift.global_pay : round2((shift.hourly_rate * minutes) / 60)
+  return { minutes, hours: minutes / 60, base, bonus: shift.cash_bonus, total: round2(base + shift.cash_bonus) }
+}
+
+export const timeRange = (shift) => `${shift.start_time}–${shift.end_time}`
+
+/** The calendar event's description, one fact per line. */
+export function describeShift(shift) {
+  const { hours, base, bonus, total } = shiftPay(shift)
+  const lines = [`שעות: ${ltr(timeRange(shift))} (${hoursLabel(hours)})`]
+
+  lines.push(
+    shift.pay_type === 'global'
+      ? `שכר גלובלי: ${ltr(formatMoney(base))}`
+      : `שכר שעתי: ${ltr(`${formatMoney(shift.hourly_rate)} × ${formatHours(hours)} = ${formatMoney(base)}`)}`,
+  )
+  if (bonus > 0) lines.push(`בונוס / טיפ במזומן: ${ltr(formatMoney(bonus))}`, `סה״כ: ${ltr(formatMoney(total))}`)
+  if (shift.notes) lines.push('', `הערות: ${shift.notes}`)
+  return lines.join('\n')
+}
